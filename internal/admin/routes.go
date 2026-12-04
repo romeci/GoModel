@@ -65,6 +65,11 @@ func (h *Handler) RegisterRoutes(g RouteRegistrar) {
 	g.PUT("/provider-credentials", h.UpsertProviderCredential, global)
 	g.DELETE("/provider-credentials/:name", h.DeleteProviderCredential, global)
 
+	// Register the OpenCode Zen (Go) quota endpoint on the same axis as the
+	// provider credentials it reads: the keys live in them, so the caller
+	// needs global scope to see gateway-wide consumption.
+	g.GET("/provider-credentials/opencode-usage", h.OpenCodeUsage, global)
+
 	g.GET("/budgets", h.ListBudgets)
 	g.PUT("/budgets", h.UpsertBudget)
 	g.DELETE("/budgets", h.DeleteBudget)
