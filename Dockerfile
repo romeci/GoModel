@@ -1,3 +1,17 @@
+# Frontend stage — the dashboard UI (Svelte) is embedded via go:embed and is
+# built by CI outside Docker (docs/adr/0010-dashboard-built-in-ci.md). Building
+# it here keeps `docker build` self-contained: without static/dist the binary
+# ships gateway-only and the admin UI is disabled.
+FROM --platform=$BUILDPLATFORM node:22 AS frontend
+
+WORKDIR /app
+
+COPY web/dashboard/package.json web/dashboard/package-lock.json web/dashboard/
+RUN cd web/dashboard && npm ci --no-audit --no-fund --ignore-scripts
+
+COPY web/dashboard/ web/dashboard/
+RUN cd web/dashboard && npm run build
+
 # Build stage — run on the build host's native arch for speed, cross-compile for target
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24 AS builder
 
@@ -14,6 +28,8 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 # Copy source and cross-compile for the target platform. grpcnotrace: see
 # GO_BUILD_TAGS in the Makefile.
 COPY . .
+# Dashboard assets produced by the frontend stage; embedded by go:embed.
+COPY --from=frontend /app/internal/admin/dashboard/static/dist ./internal/admin/dashboard/static/dist
 ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
