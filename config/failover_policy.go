@@ -35,6 +35,10 @@ var DefaultFailoverRetryErrors = []string{
 	"404 deprecated",
 	"404 retired",
 	"404 disabled",
+	// OpenCode Zen answers 403 when a credential lacks the subscription for a
+	// particular model. Another target of the same `auto` list may still serve
+	// it, so this is a model-level failure, not a reason to end the request.
+	"subscription is required",
 }
 
 // FailoverErrorPhrase is one parsed retry_on_errors entry. Every Word must

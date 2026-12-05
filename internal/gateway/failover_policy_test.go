@@ -46,6 +46,7 @@ func TestFailoverPolicyShouldRetry(t *testing.T) {
 		{"status-scoped phrase within class", custom, http.StatusForbidden, "", "quota exceeded for org", true},
 		{"status-scoped phrase outside class", custom, http.StatusInternalServerError, "", "quota exceeded for org", false},
 		{"all words required", custom, http.StatusForbidden, "", "quota fine", false},
+		{"subscription 403 fails over to another model", nil, http.StatusForbidden, "", "An active OpenCode Go subscription is required to use OpenCode Go models.", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -156,6 +156,17 @@ retry, a requisição morria sem tentar as outras chaves. O construtor
 (ou seja, a rotação tenta a próxima credencial). Teste:
 `internal/providers/opencodego/retry403_test.go`.
 
+O alias `auto` é um virtual model com `strategy: round_robin` e pesos
+`hy4-flash=4, deepseek-v4.1-flash=3, muse-spark=2, mimo=1` — ou seja, os pesos
+são **fatias do rodízio**, não fixação de modelo. Com `sessionAffinity` ligado,
+a primeira escolha da sessão fica presa a ela. Por isso o `auto` pode escolher
+`deepseek` mesmo com `hy4-flash` primeiro: é o rodízio ponderado, não um erro.
+Para não quebrar a sessão quando o modelo escolhido dá 403 de assinatura, a
+frase `subscription is required` foi acrescentada aos erros de failover padrão
+(`config/failover_policy.go`): o gateway tenta os outros alvos da lista, sem
+fixar nenhum modelo. Teste:
+`internal/gateway/failover_policy_test.go`.
+
 ---
 
 ## 8. Plugin `rsrouter-usage` no OpenCode
@@ -252,3 +263,5 @@ curl -sS -A 'Mozilla/5.0' -H "Authorization: Bearer <MASTER_KEY>" \
   (`0ddffb52`). Todos pushed em `rs/quota` e deployados em `ferramentas/gomodel`.
 - 2026-12-05: retry de 403 de assinatura no provedor `opencode_go`, para o `auto`
   trocar de chave quando uma credencial não tem assinatura para o modelo.
+- 2026-12-05: failover entre os modelos da lista do `auto` em 403 de assinatura
+  (`subscription is required`), mantendo rodízio ponderado sem fixar modelo.
