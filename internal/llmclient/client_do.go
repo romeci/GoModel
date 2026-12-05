@@ -179,30 +179,55 @@ func (c *Client) DoStreamResponse(ctx context.Context, req Request) (*Response, 
 		return nil, err
 	}
 
-	resp, err := c.doHTTPRequest(scope.ctx, req)
-	if err != nil {
-		statusCode := extractStatusCode(err)
-		// Caller-side build errors never reached the upstream — skip the
-		// breaker entirely so neither RecordFailure nor RecordSuccess fires.
-		if isLocalRequestBuildError(err) {
-			c.finishRequestWithoutBreaker(scope, statusCode, err)
+	// A stream that never started has emitted no bytes, so an upstream error
+	// response can be safely retried — and rotation picks the next API key.
+	// DoStream itself still never retries once a body is streaming.
+	maxAttempts := 1
+	if req.RawBodyReader == nil {
+		maxAttempts = c.maxAttempts()
+	}
+	var lastErr error
+	var lastStatus int
+	var lastErrFromTransport bool
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := c.waitForRetryAttempt(scope.ctx, scope, attempt); err != nil {
+			closeRawBodyReader(req)
 			return nil, err
 		}
-		c.completeScope(scope, statusCode, err, err)
-		return nil, err
-	}
 
-	if resp.StatusCode != http.StatusOK {
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-		if readErr != nil {
-			respBody = []byte("failed to read error response")
+		resp, err := c.doHTTPRequest(scope.ctx, req)
+		if err != nil {
+			statusCode := extractStatusCode(err)
+			// Caller-side build errors never reached the upstream — skip the
+			// breaker entirely so neither RecordFailure nor RecordSuccess fires.
+			if isLocalRequestBuildError(err) {
+				c.finishRequestWithoutBreaker(scope, statusCode, err)
+				return nil, err
+			}
+			if scope.halfOpenProbe || isClientTimeoutGatewayError(err) || attempt == maxAttempts-1 {
+				c.completeScope(scope, statusCode, err, err)
+				return nil, err
+			}
+			lastErr, lastStatus, lastErrFromTransport = err, statusCode, true
+			continue
 		}
-		_ = resp.Body.Close()
 
-		providerErr := attachResponseHeaders(core.ParseProviderError(c.config.ProviderName, resp.StatusCode, respBody, nil), resp.Header)
-		c.completeScope(scope, resp.StatusCode, providerErr, nil)
-		return nil, providerErr
-	}
+		if resp.StatusCode != http.StatusOK {
+			respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			if readErr != nil {
+				respBody = []byte("failed to read error response")
+			}
+			_ = resp.Body.Close()
+			providerErr := attachResponseHeaders(core.ParseProviderError(c.config.ProviderName, resp.StatusCode, respBody, nil), resp.Header)
+			if c.isRetryable(resp.StatusCode) && !scope.halfOpenProbe && attempt < maxAttempts-1 {
+				// No stream was handed to the caller: retry under the next key.
+				lastErr, lastStatus = providerErr, resp.StatusCode
+				continue
+			}
+			c.completeScope(scope, resp.StatusCode, providerErr, nil)
+			return nil, providerErr
+		}
 
 	// A 200 stream answered with a buffered {"error": ...} object failed
 	// despite its status. Detect it before the scope completes so the breaker
@@ -239,6 +264,18 @@ func (c *Client) DoStreamResponse(ctx context.Context, req Request) (*Response, 
 		Header:      resp.Header,
 		Stream:      resp.Body,
 	}, nil
+	}
+
+	// All attempts failed before a stream was handed to the caller.
+	var circuitErr error
+	if lastErrFromTransport {
+		circuitErr = lastErr
+	}
+	c.completeScope(scope, lastStatus, lastErr, circuitErr)
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, c.failAfterRetries(scope)
 }
 
 func canRetryPassthrough(req Request) bool {
