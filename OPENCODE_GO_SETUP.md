@@ -156,11 +156,14 @@ retry, a requisição morria sem tentar as outras chaves. O construtor
 (ou seja, a rotação tenta a próxima credencial). Teste:
 `internal/providers/opencodego/retry403_test.go`.
 
-O alias `auto` é um virtual model com `strategy: round_robin` e pesos
-`hy4-flash=4, deepseek-v4.1-flash=3, muse-spark=2, mimo=1` — ou seja, os pesos
-são **fatias do rodízio**, não fixação de modelo. Com `sessionAffinity` ligado,
-a primeira escolha da sessão fica presa a ela. Por isso o `auto` pode escolher
-`deepseek` mesmo com `hy4-flash` primeiro: é o rodízio ponderado, não um erro.
+O alias `auto` é um virtual model com 4 targets na ordem
+`hy4-flash, deepseek-v4.1-flash, muse-spark-1.3-contributor, mimo-v2.6-flash`
+(pesos `10/3/2/1`). A estratégia **Failover** está ativa desde 2026-12-05: a
+ordem declarada é a prioridade — `hy4-flash` é o principal e os seguintes só
+entram se ele falhar. Pesos são ignorados nessa estratégia (eles só valem em
+`round_robin`). Para **respeitar a fila**, use Failover; para distribuir carga
+entre os modelos conforme os pesos, use Round-robin. Em nenhum caso um modelo
+fica fixo: a lista inteira continua disponível como fallback.
 Para não quebrar a sessão quando o modelo escolhido dá 403 de assinatura, a
 frase `subscription is required` foi acrescentada aos erros de failover padrão
 (`config/failover_policy.go`): o gateway tenta os outros alvos da lista, sem
@@ -265,3 +268,6 @@ curl -sS -A 'Mozilla/5.0' -H "Authorization: Bearer <MASTER_KEY>" \
   trocar de chave quando uma credencial não tem assinatura para o modelo.
 - 2026-12-05: failover entre os modelos da lista do `auto` em 403 de assinatura
   (`subscription is required`), mantendo rodízio ponderado sem fixar modelo.
+- 2026-12-05: estratégia do `auto` mudada para `failover` a pedido do usuário,
+  para respeitar a ordem da lista; validado com 10× `auto` → 10× 200, todas
+  resolvendo `hy4-flash`.
