@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/enterpilot/gomodel/internal/providers"
 	"github.com/labstack/echo/v5"
 )
 
@@ -82,6 +83,7 @@ type opencodeUsageProbe struct {
 // opencodeUsageResult is the outcome of probing one key.
 type opencodeUsageResult struct {
 	name    string
+	key     string // full key, kept in memory only for last-used matching
 	prefix  string
 	raw     json.RawMessage
 	rolling int
@@ -90,10 +92,10 @@ type opencodeUsageResult struct {
 	err     error
 }
 
-// OpenCodeUsage reports the quota windows of the OpenCode Zen (Go) keys the
-// gateway holds. With key rotation every request may use a different key, so
-// the answer is the most consumed key's windows: it is the one closest to
-// limiting traffic.
+// OpenCodeUsage reports the quota windows of the OpenCode Zen (Go) key the
+// gateway is actually using. With key rotation a different credential may
+// serve each request, so the tracker records the last one sent on the wire;
+// if it is exhausted the key with the most remaining quota is reported instead.
 func (h *Handler) OpenCodeUsage(c *echo.Context) error {
 	if h.providerCredentials == nil {
 		return handleError(c, featureUnavailableError("provider credentials feature is unavailable"))
@@ -132,9 +134,8 @@ func (h *Handler) OpenCodeUsage(c *echo.Context) error {
 
 	response := opencodeUsageResponse{
 		Provider: "OpenCode Go",
-		Note:     "Quota read from the opencode_go credentials; the windows shown belong to the most consumed key.",
+		Note:     "Quota of the opencode_go key the gateway last used; falls back to the key with the most remaining quota.",
 	}
-	var best *opencodeUsageResult
 	for i := range results {
 		result := &results[i]
 		attempt := opencodeUsageAttempt{
@@ -145,13 +146,22 @@ func (h *Handler) OpenCodeUsage(c *echo.Context) error {
 		}
 		if result.err != nil {
 			attempt.Error = result.err.Error()
-		} else if best == nil || moreConsumed(*result, *best) {
-			// Only successful probes compete; ties keep the first key of the
-			// credential's configured rotation order.
-			best = result
 		}
 		response.Attempts = append(response.Attempts, attempt)
 	}
+
+	// The tracker records credentials by provider type and client-facing name;
+	// accept either so an instance renamed in the dashboard still matches.
+	lastUsed := providers.LastKey(opencodeUsageType)
+	if lastUsed == "" {
+		for _, probe := range probes {
+			if key := providers.LastKey(probe.name); key != "" {
+				lastUsed = key
+				break
+			}
+		}
+	}
+	best := selectOpenCodeUsage(results, lastUsed)
 	if best == nil {
 		return handleError(c, featureUnavailableError("every opencode_go key rejected the quota probe"))
 	}
@@ -160,23 +170,52 @@ func (h *Handler) OpenCodeUsage(c *echo.Context) error {
 	return c.JSON(http.StatusOK, response)
 }
 
-// moreConsumed reports whether candidate has burned more of its monthly window
-// than current, falling back to the weekly and rolling windows so a tie in one
-// window still separates the keys.
-func moreConsumed(candidate, current opencodeUsageResult) bool {
+// selectOpenCodeUsage picks the result the widget shows. Exhausted keys never
+// compete while a key with quota remains — that was the widget's failure mode.
+// Among the keys with quota, the one the gateway last used wins; before any
+// traffic, the one with the most quota left wins.
+func selectOpenCodeUsage(results []opencodeUsageResult, lastUsed string) *opencodeUsageResult {
+	var withQuota, exhausted *opencodeUsageResult
+	for i := range results {
+		result := &results[i]
+		if result.err != nil {
+			continue
+		}
+		if result.monthly >= 100 {
+			if exhausted == nil || (lastUsed != "" && result.key == lastUsed) {
+				exhausted = result
+			}
+			continue
+		}
+		if lastUsed != "" && result.key == lastUsed {
+			return result
+		}
+		if withQuota == nil || lessConsumed(*result, *withQuota) {
+			withQuota = result
+		}
+	}
+	if withQuota != nil {
+		return withQuota
+	}
+	return exhausted
+}
+
+// lessConsumed reports whether candidate has burned less of its monthly window
+// than current, with weekly and rolling windows breaking ties.
+func lessConsumed(candidate, current opencodeUsageResult) bool {
 	if candidate.monthly != current.monthly {
-		return candidate.monthly > current.monthly
+		return candidate.monthly < current.monthly
 	}
 	if candidate.weekly != current.weekly {
-		return candidate.weekly > current.weekly
+		return candidate.weekly < current.weekly
 	}
-	return candidate.rolling > current.rolling
+	return candidate.rolling < current.rolling
 }
 
 // probeOpenCodeUsage asks OpenCode Zen for one key's quota windows. The key is
 // never included in the returned error, only its masked prefix.
 func probeOpenCodeUsage(ctx context.Context, probe opencodeUsageProbe) opencodeUsageResult {
-	result := opencodeUsageResult{name: probe.name, prefix: maskOpenCodeKey(probe.key)}
+	result := opencodeUsageResult{name: probe.name, key: probe.key, prefix: maskOpenCodeKey(probe.key)}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, opencodeUsageURL, nil)
 	if err != nil {

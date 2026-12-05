@@ -77,6 +77,7 @@ func TestRegisterRoutes_RegistersExpectedPaths(t *testing.T) {
 
 		"GET /admin/provider-credentials",
 		"GET /admin/provider-credentials/types",
+		"GET /admin/provider-credentials/opencode-usage",
 		"PUT /admin/provider-credentials",
 		"DELETE /admin/provider-credentials/:name",
 

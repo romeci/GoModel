@@ -123,6 +123,15 @@ func NewCompatibleProvider(apiKey string, opts providers.ProviderOptions, cfg Co
 		if !pinned {
 			key = p.keys.NextForContext(req.Context())
 		}
+		// Remember the credential this attempt actually went out with, so the
+		// quota endpoint can report the key serving traffic. Record under both
+		// the client-facing name and the provider type: callers may identify
+		// this provider by either. Retry attempts call the setter again, so the
+		// last recorded key is the one that finally worked.
+		providers.RecordKeyUse(p.providerName, key)
+		if cfg.ProviderName != "" {
+			providers.RecordKeyUse(cfg.ProviderName, key)
+		}
 		cfg.SetHeaders(req, key)
 	}
 	// cfg wins over opts: a provider that sets one is doing it for a
