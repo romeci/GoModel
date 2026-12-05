@@ -148,6 +148,14 @@ O patch repete **somente antes do primeiro byte** (status 429/erros de transport
 configurados). Depois que o stream começou, nunca repete — evita duplicar saída.
 Não mexe em `RawBodyReader` (corpo não repetível).
 
+Além disso, o OpenCode Zen responde **403** `"An active OpenCode Go subscription
+is required..."` quando uma chave não tem assinatura para o modelo escolhido
+(observado em `deepseek-v4.1-flash` via `auto`). Como 403 não estava na lista de
+retry, a requisição morria sem tentar as outras chaves. O construtor
+`opencodego.New` acrescenta 403 à política de retry **apenas deste provedor**
+(ou seja, a rotação tenta a próxima credencial). Teste:
+`internal/providers/opencodego/retry403_test.go`.
+
 ---
 
 ## 8. Plugin `rsrouter-usage` no OpenCode
@@ -242,3 +250,5 @@ curl -sS -A 'Mozilla/5.0' -H "Authorization: Bearer <MASTER_KEY>" \
 - 2026-12-05: correção do roteamento em stream (`f657d971`), dashboard no Docker
   (`b06138b5`), endpoint de cota (`4e7ef402`), rastreador da chave em uso
   (`0ddffb52`). Todos pushed em `rs/quota` e deployados em `ferramentas/gomodel`.
+- 2026-12-05: retry de 403 de assinatura no provedor `opencode_go`, para o `auto`
+  trocar de chave quando uma credencial não tem assinatura para o modelo.

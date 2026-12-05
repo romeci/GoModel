@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/enterpilot/gomodel/config"
 	"github.com/enterpilot/gomodel/internal/core"
 	"github.com/enterpilot/gomodel/internal/providers"
 	"github.com/enterpilot/gomodel/internal/providers/anthropic"
@@ -77,6 +78,30 @@ var _ core.Provider = (*Provider)(nil)
 
 // New creates a new OpenCode Go provider.
 func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Provider {
+	// OpenCode Zen answers 403 "an active subscription is required" when a
+	// credential cannot serve the selected model. That is a per-key failure:
+	// another configured key may still work, so make 403 retryable here and
+	// let the rotation try the next credential instead of failing outright.
+	// Keep the change local to this provider; other upstreams keep their
+	// configured retry policy.
+	statuses := opts.Resilience.Retry.RetryOnStatuses
+	if statuses == nil {
+		statuses = config.DefaultRetryConfig().RetryOnStatuses
+	} else if len(statuses) > 0 {
+		statuses = append([]string(nil), statuses...)
+	}
+	has403 := false
+	for _, status := range statuses {
+		if status == "403" {
+			has403 = true
+			break
+		}
+	}
+	if !has403 && len(statuses) > 0 {
+		statuses = append(statuses, "403")
+	}
+	opts.Resilience.Retry.RetryOnStatuses = statuses
+
 	baseURL := providers.ResolveBaseURL(cfg.BaseURL, defaultBaseURL)
 	headers := requestHeaders(loadSessionHeaderEnabled())
 	defaultEffort := loadDefaultReasoningEffort()
