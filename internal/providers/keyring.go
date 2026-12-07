@@ -116,6 +116,33 @@ func (k *Keyring) Replace(keys ...string) bool {
 	return true
 }
 
+// MarkDead removes key from the active rotation after an upstream reports a
+// permanent credential-level failure, such as a closed subscription. The
+// credential itself stays in the stored provider config — only this process's
+// active ring changes — and every session pinned to the dead key is remapped by
+// the rendezvous hash over the surviving keys. It reports whether the ring
+// changed. The last surviving key is never removed: a provider cannot be left
+// without credentials.
+func (k *Keyring) MarkDead(key string) bool {
+	if k == nil || k.Federated() || key == "" {
+		return false
+	}
+	keys := k.load()
+	remaining := make([]string, 0, len(keys))
+	found := false
+	for _, candidate := range keys {
+		if candidate == key {
+			found = true
+			continue
+		}
+		remaining = append(remaining, candidate)
+	}
+	if !found || len(remaining) == 0 {
+		return false
+	}
+	return k.Replace(remaining...)
+}
+
 func uniqueKeys(keys []string) []string {
 	unique := make([]string, 0, len(keys))
 	seen := make(map[string]struct{}, len(keys))

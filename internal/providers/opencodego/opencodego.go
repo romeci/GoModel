@@ -11,6 +11,7 @@ import (
 
 	"github.com/enterpilot/gomodel/config"
 	"github.com/enterpilot/gomodel/internal/core"
+	"github.com/enterpilot/gomodel/internal/llmclient"
 	"github.com/enterpilot/gomodel/internal/providers"
 	"github.com/enterpilot/gomodel/internal/providers/anthropic"
 	"github.com/enterpilot/gomodel/internal/providers/deepseek"
@@ -101,6 +102,30 @@ func New(cfg providers.ProviderConfig, opts providers.ProviderOptions) core.Prov
 		statuses = append(statuses, "403")
 	}
 	opts.Resilience.Retry.RetryOnStatuses = statuses
+
+	// A closed subscription is permanent for that credential. Keep the key in
+	// the stored provider config, but drop it from this process's rotation so
+	// later requests — including Responses continuations, which must reuse the
+	// original connection — never land on it again. The retry that follows the
+	// 403 already runs on the next surviving key.
+	opts.Hooks = llmclient.JoinHooks(opts.Hooks, llmclient.Hooks{
+		OnRequestEnd: func(_ context.Context, info llmclient.ResponseInfo) {
+			if info.StatusCode != http.StatusForbidden || info.Error == nil {
+				return
+			}
+			msg := strings.ToLower(info.Error.Error())
+			if !strings.Contains(msg, "subscription") || !strings.Contains(msg, "has ended") {
+				return
+			}
+			key := providers.LastKey("opencode_go")
+			if key == "" {
+				key = providers.LastKey("Opencode Go")
+			}
+			if key != "" {
+				opts.Keyring(cfg.APIKey).MarkDead(key)
+			}
+		},
+	})
 
 	baseURL := providers.ResolveBaseURL(cfg.BaseURL, defaultBaseURL)
 	headers := requestHeaders(loadSessionHeaderEnabled())
